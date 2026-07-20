@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>ניתוח שוק</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0f1117; color: #e6e9ef; font-family: -apple-system, 'Segovel', sans-serif; padding: 14px; }
+  .header { display: flex; justify-content: space-between; align-items: center; padding: 8px 4px 16px; }
+  .header h1 { font-size: 20px; font-weight: 700; }
+  .refresh { background: #1e2230; color: #4f8cff; border: 1px solid #2a2f3d; padding: 8px 14px; border-radius: 8px; font-size: 14px; cursor: pointer; }
+  .updated { color: #9aa3b2; font-size: 12px; margin-bottom: 12px; }
+  .summary { background: #171a23; border: 1px solid #2a2f3d; border-radius: 10px; padding: 14px; margin-bottom: 16px; }
+  .summary h2 { color: #4f8cff; font-size: 15px; margin-bottom: 6px; }
+  .summary p { font-size: 14px; line-height: 1.6; }
+  .section-title { color: #4f8cff; font-size: 16px; font-weight: 700; margin: 6px 0 10px; }
+  .card { background: #171a23; border: 1px solid #2a2f3d; border-radius: 10px; padding: 14px; margin-bottom: 10px; }
+  .row-top { display: flex; justify-content: space-between; align-items: center; }
+  .symbol { font-size: 16px; font-weight: 700; }
+  .verdict { font-size: 14px; font-weight: 700; }
+  .metrics { display: flex; flex-wrap: wrap; margin-top: 8px; }
+  .metric { color: #9aa3b2; font-size: 12px; margin-left: 14px; margin-bottom: 4px; }
+  .alloc { color: #36c08a; font-size: 13px; font-weight: 600; margin-top: 6px; }
+  .horizon { color: #ffb020; font-size: 13px; margin-top: 2px; }
+  .why { color: #e6e9ef; font-size: 13px; line-height: 1.5; margin-top: 6px; }
+  .loading { text-align: center; padding: 40px; color: #9aa3b2; }
+  .error { color: #ff5a5a; text-align: center; padding: 20px; line-height: 1.6; }
+  .disclaimer { color: #9aa3b2; font-size: 11px; margin-top: 16px; line-height: 1.5; text-align: center; }
+  .green { color: #36c08a; } .red { color: #ff5a5a; } .yellow { color: #ffb020; }
+  .keybox { background: #171a23; border: 1px solid #2a2f3d; border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+  .keybox input { width: 100%; background: #0f1117; border: 1px solid #2a2f3d; border-radius: 6px; color: #e6e9ef; padding: 10px; font-size: 14px; margin-top: 8px; }
+  .keybox button { margin-top: 10px; background: #4f8cff; color: #fff; border: none; padding: 10px 16px; border-radius: 6px; font-size: 14px; cursor: pointer; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <h1>ניתוח שוק</h1>
+    <button class="refresh" onclick="load()">רענן</button>
+  </div>
+  <div class="updated" id="updated"></div>
+  <div class="keybox" id="keybox">
+    <div>הזן מפתח OpenRouter (נשמר בדפדפן שלך בלבד):</div>
+    <input id="keyInput" placeholder="sk-or-..." />
+    <button onclick="saveKey()">שמור מפתח</button>
+  </div>
+  <div id="content"></div>
+  <div class="disclaimer">⚠️ ניתוח טכני בלבד, לא ייעוץ השקעה. השוק מסוכן ועלול להביא להפסד.</div>
+
+<script>
+const WATCHLIST = [
+  {sym:'AAPL', grp:'מניה'}, {sym:'NVDA', grp:'מניה'}, {sym:'TSLA', grp:'מניה'},
+  {sym:'MSFT', grp:'מניה'}, {sym:'AMZN', grp:'מניה'}, {sym:'GOOGL', grp:'מניה'},
+  {sym:'BTC-USD', grp:'קריפטו'}, {sym:'ETH-USD', grp:'קריפטו'}, {sym:'SOL-USD', grp:'קריפטו'}
+];
+
+function getKey() { return localStorage.getItem('or_key') || ''; }
+function saveKey() {
+  const v = document.getElementById('keyInput').value.trim();
+  if (!v) { alert('הזן מפתח'); return; }
+  localStorage.setItem('or_key', v);
+  document.getElementById('keybox').style.display = 'none';
+  load();
+}
+
+function sma(a, n) { return a.length < n ? a[a.length-1] : a.slice(-n).reduce((x,y)=>x+y,0)/n; }
+function rsi(a, n=14) {
+  if (a.length < n+1) return 50;
+  let g=0,l=0;
+  for (let i=a.length-n; i<a.length; i++){ const ch=a[i]-a[i-1]; if(ch>=0)g+=ch; else l-=ch; }
+  if (l===0) return 99;
+  return 100-(100/(1+(g/l)));
+}
+function techScore(m) {
+  let s=0;
+  if (m.above20) s+=20;
+  if (m.above50) s+=20;
+  if (m.rsi>=40 && m.rsi<=65) s+=20; else if (m.rsi<75) s+=10;
+  if (m.mom>0) s+=Math.min(20,m.mom);
+  if (m.chg3m>0) s+=10;
+  return Math.max(0, Math.min(100, Math.round(s)));
+}
+async function fetchYahoo(sym) {
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${sym}?interval=1d&range=3mo`;
+  let resp = await fetch(url, {headers:{'User-Agent':'Mozilla/5.0'}});
+  if (!resp.ok) {
+    const p = `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`;
+    resp = await fetch(p);
+  }
+  const d = await resp.json();
+  return d.chart.result[0].indicators.quote[0].close.filter(v=>v!=null);
+}
+async function computeMetrics(w) {
+  const c = await fetchYahoo(w.sym);
+  const last = c[c.length-1];
+  const s20 = sma(c,20), s50 = sma(c,50);
+  const r = rsi(c);
+  const mom = (c[c.length-1]/c[c.length-6]-1)*100;
+  const chg3 = (c[c.length-1]/c[0]-1)*100;
+  const m = {symbol:w.sym, group:w.grp, price:Math.round(last*100)/100, rsi:Math.round(r*10)/10,
+    above20:last>s20, above50:last>s50, mom:Math.round(mom*100)/100, chg3m:Math.round(chg3*100)/100};
+  m.tech_score = techScore(m);
+  return m;
+}
+async function aiAnalyze(rows, key) {
+  const brief = rows.map(r=>`${r.symbol} (${r.group}): price=${r.price}, RSI=${r.rsi}, momentum5d=${r.mom}%, 3m=${r.chg3m}%, above_sma20=${r.above20}, tech_score=${r.tech_score}`).join('\n');
+  const system = 'אתה יועץ השקעות טכני. קבל נתונים ותן ניתוח בעברית. החזר JSON בלבד: {"ranking":[{"symbol":"","verdict":"קנייה/המתנה/מכירה","why":"הסבר קצר","allocation_pct":0,"horizon":"מהיר (ימים-שבועות)/בינוני (חודשים)/ארוך (שנים)"}],"summary":"סיכום כללי קצר"} אל תבטיח תשואה. הדגש סיכון.';
+  const body = {model:'openai/gpt-oss-120b', messages:[{role:'system',content:system},{role:'user',content:'נתונים:\n'+brief}], response_format:{type:'json_object'}, temperature:0.3};
+  const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    method:'POST', headers:{'Authorization':'Bearer '+key,'Content-Type':'application/json','HTTP-Referer':'market-analyzer','X-Title':'Market Analyzer'}, body:JSON.stringify(body)
+  });
+  if (!res.ok) throw new Error('OpenRouter '+res.status);
+  let raw = (await res.json()).choices[0].message.content;
+  raw = raw.replace(/```json|```/g,'').trim();
+  raw = raw.slice(raw.indexOf('{'), raw.lastIndexOf('}')+1);
+  return JSON.parse(raw);
+}
+function vColor(v){ return v==='קנייה'?'green':(v==='מכירה'?'red':'yellow'); }
+
+async function load() {
+  const key = getKey();
+  if (!key) { document.getElementById('keybox').style.display = 'block'; document.getElementById('content').innerHTML = '<div class="error">נדרש מפתח OpenRouter</div>'; return; }
+  const content = document.getElementById('content');
+  content.innerHTML = '<div class="loading">טוען נתונים…</div>';
+  try {
+    const metrics = await Promise.all(WATCHLIST.map(w=>computeMetrics(w).catch(e=>({symbol:w.sym,group:w.grp,error:e.message}))));
+    const ok = metrics.filter(m=>!m.error).sort((a,b)=>b.tech_score-a.tech_score);
+    let ai = {ranking:[], summary:''};
+    try { ai = await aiAnalyze(ok, key); } catch(e) { ai = {ranking:[], summary:'שגיאת מודל: '+e.message}; }
+    document.getElementById('updated').textContent = 'עודכן: ' + new Date().toLocaleString('he-IL');
+    let html = '';
+    if (ai.summary) html += `<div class="summary"><h2>סיכום כללי</h2><p>${ai.summary}</p></div>`;
+    html += '<div class="section-title">דירוג נכסים</div>';
+    for (const r of ok) {
+      const a = (ai.ranking||[]).find(x=>x.symbol===r.symbol) || {};
+      html += `<div class="card">
+        <div class="row-top"><span class="symbol">${r.symbol}</span><span class="verdict ${vColor(a.verdict)}">${a.verdict||'—'}</span></div>
+        <div class="metrics">
+          <span class="metric">מחיר: ${r.price}</span>
+          <span class="metric">RSI: ${r.rsi}</span>
+          <span class="metric">3 חודשים: ${r.chg3m}%</span>
+          <span class="metric">ציון: ${r.tech_score}</span>
+        </div>
+        ${a.allocation_pct!==undefined?`<div class="alloc">הקצאה: ${a.allocation_pct}%</div>`:''}
+        ${a.horizon?`<div class="horizon">אופק: ${a.horizon}</div>`:''}
+        ${a.why?`<div class="why">${a.why}</div>`:''}
+      </div>`;
+    }
+    content.innerHTML = html;
+  } catch(e) {
+    content.innerHTML = '<div class="error">שגיאה: '+e.message+'</div>';
+  }
+}
+// init
+if (getKey()) { document.getElementById('keybox').style.display = 'none'; }
+load();
+setInterval(()=>{ if(getKey()) load(); }, 5*60*1000);
+</script>
+</body>
+</html>
